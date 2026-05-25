@@ -13,6 +13,7 @@
 #include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/of_gpio.h>
+#include <linux/gpio.h>
 #include <linux/delay.h>
 
 struct cvi_wifi_pin_dev {
@@ -26,7 +27,7 @@ static struct cvi_wifi_pin_dev *wifi_dev;
 int cvi_get_wifi_pwr_on_gpio(void)
 {
 	if (wifi_dev) {
-		if (wifi_dev->power_gpio > 0)
+		if (gpio_is_valid(wifi_dev->power_gpio))
 			return wifi_dev->power_gpio;
 
 		pr_err("Wifi power pin is not available, plz check dts\n");
@@ -41,7 +42,7 @@ EXPORT_SYMBOL_GPL(cvi_get_wifi_pwr_on_gpio);
 int cvi_get_wifi_wakeup_gpio(void)
 {
 	if (wifi_dev) {
-		if (wifi_dev->wakeup_gpio > 0)
+		if (gpio_is_valid(wifi_dev->wakeup_gpio))
 			return wifi_dev->wakeup_gpio;
 
 		pr_err("Wifi wakeup pin is not available, plz check dts\n");
@@ -55,8 +56,8 @@ EXPORT_SYMBOL_GPL(cvi_get_wifi_wakeup_gpio);
 
 static int cvi_wifi_pin_probe(struct platform_device *pdev)
 {
-
 	struct device_node *np = pdev->dev.of_node;
+	int ret;
 
 	dev_dbg(&pdev->dev, "%s, dev name=%s\n", __func__, dev_name(&pdev->dev));
 
@@ -64,10 +65,39 @@ static int cvi_wifi_pin_probe(struct platform_device *pdev)
 	if (!wifi_dev)
 		return -ENOMEM;
 
+	wifi_dev->dev = &pdev->dev;
+	wifi_dev->power_gpio = -EINVAL;
+	wifi_dev->wakeup_gpio = -EINVAL;
+
 	if (np) {
 		wifi_dev->power_gpio = of_get_named_gpio(np, "poweron-gpio", 0);
 		wifi_dev->wakeup_gpio = of_get_named_gpio(np, "wakeup-gpio", 0);
 	}
+
+	if (gpio_is_valid(wifi_dev->power_gpio)) {
+		ret = devm_gpio_request_one(&pdev->dev, wifi_dev->power_gpio,
+					    GPIOF_OUT_INIT_HIGH, "wifi-pwr");
+		if (ret) {
+			dev_err(&pdev->dev, "wifi power gpio request failed: %d\n", ret);
+			wifi_dev->power_gpio = -EINVAL;
+		} else {
+			gpio_set_value(wifi_dev->power_gpio, 1);
+		}
+	}
+
+	if (gpio_is_valid(wifi_dev->wakeup_gpio)) {
+		ret = devm_gpio_request_one(&pdev->dev, wifi_dev->wakeup_gpio,
+					    GPIOF_OUT_INIT_HIGH, "wifi-wake");
+		if (ret) {
+			dev_err(&pdev->dev, "wifi wakeup gpio request failed: %d\n", ret);
+			wifi_dev->wakeup_gpio = -EINVAL;
+		} else {
+			gpio_set_value(wifi_dev->wakeup_gpio, 1);
+		}
+	}
+
+	if (gpio_is_valid(wifi_dev->power_gpio))
+		msleep(300);
 
 	return 0;
 }
@@ -93,4 +123,5 @@ static int __init cvi_wifi_pin_init(void)
 	return platform_driver_register(&cvi_wifi_pin_driver);
 }
 
-late_initcall(cvi_wifi_pin_init);
+/* 早于 I2C5 probe，避免 PORTE2 被占用 */
+device_initcall(cvi_wifi_pin_init);

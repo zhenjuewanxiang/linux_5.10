@@ -20,10 +20,62 @@
 #include <linux/property.h>
 #include <linux/regmap.h>
 #include <linux/reset.h>
+#include <linux/delay.h>
+#include <linux/io.h>
 
 #include "spi-dw.h"
 
 #define DRIVER_NAME "dw_spi_mmio"
+
+/* cvitek,mmio-init tuple: <addr mask value>; addr 0xfffffffe = delay (us in value) */
+#define CVITEK_MMIO_INIT_DELAY_ADDR	0xfffffffeUL
+
+static void cvitek_mmio_write32(uintptr_t addr, u32 mask, u32 val)
+{
+	void __iomem *base;
+
+	base = ioremap(addr, 4);
+	if (!base) {
+		pr_err("cvitek mmio-init: ioremap 0x%lx failed\n",
+		       (unsigned long)addr);
+		return;
+	}
+
+	if (mask == 0xffffffff)
+		iowrite32(val, base);
+	else
+		iowrite32((ioread32(base) & ~mask) | (val & mask), base);
+
+	iounmap(base);
+}
+
+static void cvitek_spi_apply_mmio_init(struct device *dev)
+{
+	struct device_node *np = dev->of_node;
+	int len, count, i;
+	const __be32 *vals;
+
+	if (!np)
+		return;
+
+	vals = of_get_property(np, "cvitek,mmio-init", &len);
+	if (!vals || len < 12)
+		return;
+
+	count = len / sizeof(__be32);
+	for (i = 0; i + 2 < count; i += 3) {
+		u32 addr = be32_to_cpu(vals[i]);
+		u32 mask = be32_to_cpu(vals[i + 1]);
+		u32 val = be32_to_cpu(vals[i + 2]);
+
+		if (addr == CVITEK_MMIO_INIT_DELAY_ADDR) {
+			usleep_range(val, val + 10);
+			continue;
+		}
+
+		cvitek_mmio_write32(addr, mask, val);
+	}
+}
 
 struct dw_spi_mmio {
 	struct dw_spi  dws;
@@ -286,6 +338,8 @@ static int dw_spi_mmio_probe(struct platform_device *pdev)
 	device_property_read_u32(&pdev->dev, "num-cs", &num_cs);
 
 	dws->num_cs = num_cs;
+
+	cvitek_spi_apply_mmio_init(&pdev->dev);
 
 	init_func = device_get_match_data(&pdev->dev);
 	if (init_func) {

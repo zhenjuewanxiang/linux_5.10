@@ -475,6 +475,43 @@ static unsigned int sdhci_cvi_general_get_max_clock(struct sdhci_host *host)
 /* Used for wifi driver due if no SD card detect pin implemented */
 static struct mmc_host *wifi_mmc;
 
+/* 在 mmc1 首次扫描前给 RTL8189 上电（non-removable 只扫一次） */
+static void cvi_wifi_sdio_power_on(struct device *dev)
+{
+	struct device_node *np;
+	int pwr_gpio, wake_gpio, ret;
+
+	np = of_find_compatible_node(NULL, NULL, "cvitek,wifi-pin");
+	if (!np)
+		return;
+
+	pwr_gpio = of_get_named_gpio(np, "poweron-gpio", 0);
+	wake_gpio = of_get_named_gpio(np, "wakeup-gpio", 0);
+	of_node_put(np);
+
+	if (gpio_is_valid(pwr_gpio)) {
+		ret = gpio_request(pwr_gpio, "wifi-pwr-early");
+		if (!ret || ret == -EBUSY) {
+			gpio_direction_output(pwr_gpio, 1);
+			gpio_set_value(pwr_gpio, 1);
+		} else {
+			dev_warn(dev, "wifi power gpio %d request: %d\n", pwr_gpio, ret);
+		}
+	}
+
+	if (gpio_is_valid(wake_gpio)) {
+		ret = gpio_request(wake_gpio, "wifi-wake-early");
+		if (!ret || ret == -EBUSY) {
+			gpio_direction_output(wake_gpio, 1);
+			gpio_set_value(wake_gpio, 1);
+		} else {
+			dev_warn(dev, "wifi wake gpio %d request: %d\n", wake_gpio, ret);
+		}
+	}
+
+	msleep(300);
+}
+
 int cvi_sdio_rescan(void)
 {
 
@@ -1329,6 +1366,9 @@ static int sdhci_cvi_probe(struct platform_device *pdev)
 		extra = SDHCI_MAX_SEGS;
 	host->adma_table_cnt += extra;
 
+	if (!strcmp(match->compatible, "cvitek,cv180x-sdio"))
+		cvi_wifi_sdio_power_on(&pdev->dev);
+
 	ret = sdhci_add_host(host);
 	if (ret)
 		goto err_add_host;
@@ -1340,6 +1380,10 @@ static int sdhci_cvi_probe(struct platform_device *pdev)
 
 		if (device_create_file(&host->mmc->class_dev, &dev_attr_rescan))
 			pr_err("Fail to create rescan sysfs file.\n");
+
+		/* 上电后重新触发 SDIO 枚举 */
+		host->mmc->rescan_entered = 0;
+		mmc_detect_change(host->mmc, msecs_to_jiffies(500));
 	} else
 		wifi_mmc = NULL;
 
